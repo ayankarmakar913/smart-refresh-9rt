@@ -44,6 +44,8 @@ sh build.sh
 The output zip is generated at `dist/SmartRefresh9RT-v1.0.0.zip`.
 
 ## Installation & Usage
+> **Note:** While this module is active (`enabled=1`), the OxygenOS system **Settings → Display → Refresh rate** toggle is overridden and effectively ignored. Use the module's **WebUI**, **Action** button, or `rrctl` to change refresh rate modes. Pausing the module in WebUI or uninstalling it restores your original system refresh rate setting.
+
 1. Flash `SmartRefresh9RT-v1.0.0.zip` in **APatch** / **KernelSU** / **Magisk** (or download from [Releases](../../releases)).
 2. **Reboot** to activate the module.
 3. Open the module's **WebUI** in APatch / KSU / MMRL to configure:
