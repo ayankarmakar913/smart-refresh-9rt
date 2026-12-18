@@ -1,0 +1,8 @@
+# Compiled daemon & build artifacts
+smart_refreshd
+dist/
+*.zip
+*.o
+*.tmp
+test/
+.DS_Store

@@ -1,0 +1,406 @@
+#!/system/bin/sh
+MODDIR="$(cd "${0%/*}/.." && pwd)"
+DAEMON="$MODDIR/bin/smart_refreshd"
+DATA_DIR="/data/adb/smart_refresh_9rt"
+CONFIG="$DATA_DIR/config.conf"
+APPS="$DATA_DIR/apps.conf"
+PID_FILE="$DATA_DIR/daemon.pid"
+LOG_FILE="$DATA_DIR/daemon.log"
+ORIG_FILE="$DATA_DIR/orig_oplus_rate"
+
+ensure_data_dir() {
+  mkdir -p "$DATA_DIR"
+  chmod 700 "$DATA_DIR"
+  if [ ! -f "$CONFIG" ]; then
+    cat <<'EOF' > "$CONFIG"
+enabled=1
+universal_mode=auto
+idle_timeout_ms=2500
+screen_on_boost_ms=2000
+low_brightness_guard=0
+brightness_threshold=600
+low_brightness_rate=60
+low_brightness_override_apps=0
+reapply_on_policy_drift=1
+EOF
+    chmod 600 "$CONFIG"
+  fi
+  if [ ! -f "$APPS" ]; then
+    printf '# Per-app overrides: package_name=mode (120 | 60 | auto)\n' > "$APPS"
+    chmod 600 "$APPS"
+  fi
+}
+
+save_orig_rate() {
+  if [ ! -f "$ORIG_FILE" ]; then
+    cur="$(settings get secure oplus_customize_screen_refresh_rate 2>/dev/null | tr -d '\r\n')"
+    case "$cur" in
+      0|1|2|3) printf '%s\n' "$cur" > "$ORIG_FILE" ;;
+    esac
+  fi
+}
+
+restore_orig_rate() {
+  if [ -f "$ORIG_FILE" ]; then
+    orig="$(cat "$ORIG_FILE" 2>/dev/null | tr -d '\r\n')"
+    case "$orig" in
+      0|1|2|3) settings put secure oplus_customize_screen_refresh_rate "$orig" >/dev/null 2>&1 || true ;;
+    esac
+  fi
+}
+
+is_running() {
+  "$DAEMON" --ctl STATUS >/dev/null 2>&1
+}
+
+get_cfg_val() {
+  key="$1"
+  def="$2"
+  val="$(awk -F= -v k="$key" '!/^[[:space:]]*#/ && NF>=2 { gsub(/^[ \t]+|[ \t]+$/, "", $1); if ($1 == k) { gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit } }' "$CONFIG" 2>/dev/null)"
+  if [ -n "$val" ]; then
+    printf '%s' "$val"
+  else
+    printf '%s' "$def"
+  fi
+}
+
+validate_kv() {
+  k="$1"
+  v="$2"
+  case "$k" in
+    enabled|low_brightness_guard|low_brightness_override_apps|reapply_on_policy_drift)
+      case "$v" in 0|1) return 0 ;; *) return 1 ;; esac ;;
+    universal_mode)
+      case "$v" in auto|120|60) return 0 ;; *) return 1 ;; esac ;;
+    low_brightness_rate)
+      case "$v" in 60|120) return 0 ;; *) return 1 ;; esac ;;
+    idle_timeout_ms)
+      case "$v" in ''|*[!0-9]*) return 1 ;; esac
+      [ "$v" -ge 500 ] && [ "$v" -le 15000 ] ;;
+    screen_on_boost_ms)
+      case "$v" in ''|*[!0-9]*) return 1 ;; esac
+      [ "$v" -ge 0 ] && [ "$v" -le 5000 ] ;;
+    brightness_threshold)
+      case "$v" in ''|*[!0-9]*) return 1 ;; esac
+      [ "$v" -ge 0 ] && [ "$v" -le 4095 ] ;;
+    *) return 1 ;;
+  esac
+}
+
+update_config_pairs() {
+  ensure_data_dir
+  tmp="$CONFIG.tmp.$$"
+  cp "$CONFIG" "$tmp" 2>/dev/null || : > "$tmp"
+
+  for pair in "$@"; do
+    k="${pair%%=*}"
+    v="${pair#*=}"
+    if ! validate_kv "$k" "$v"; then
+      rm -f "$tmp"
+      echo "ERROR: invalid config $k=$v" >&2
+      return 1
+    fi
+    awk -F= -v k="$k" -v v="$v" '
+      BEGIN { found = 0 }
+      /^[[:space:]]*#/ || NF < 2 { print; next }
+      {
+        kk = $1; gsub(/^[ \t]+|[ \t]+$/, "", kk)
+        if (kk == k) {
+          print k "=" v
+          found = 1
+        } else {
+          print
+        }
+      }
+      END {
+        if (!found) print k "=" v
+      }
+    ' "$tmp" > "$tmp.next" && mv "$tmp.next" "$tmp"
+  done
+
+  chmod 600 "$tmp"
+  mv "$tmp" "$CONFIG"
+
+  enabled_val="$(get_cfg_val enabled 1)"
+  if [ "$enabled_val" = "1" ]; then
+    if is_running; then
+      "$DAEMON" --ctl RELOAD >/dev/null 2>&1 || true
+    else
+      cmd_start >/dev/null 2>&1 || true
+    fi
+  else
+    "$DAEMON" --ctl RELOAD >/dev/null 2>&1 || true
+    restore_orig_rate
+  fi
+}
+
+validate_pkg() {
+  case "$1" in
+    ''|*[!A-Za-z0-9._-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+cmd_set_app() {
+  pkg="$1"
+  mode="$2"
+  ensure_data_dir
+  if ! validate_pkg "$pkg"; then
+    echo "ERROR: invalid package name" >&2
+    return 1
+  fi
+  case "$mode" in
+    universal|auto|120|60) ;;
+    *) echo "ERROR: invalid mode '$mode' (use universal|auto|120|60)" >&2; return 1 ;;
+  esac
+
+  tmp="$APPS.tmp.$$"
+  awk -F= -v pkg="$pkg" -v mode="$mode" '
+    /^[[:space:]]*#/ || NF < 2 { print; next }
+    {
+      p = $1; gsub(/^[ \t]+|[ \t]+$/, "", p)
+      if (p != pkg) print
+    }
+    END {
+      if (mode != "universal") print pkg "=" mode
+    }
+  ' "$APPS" > "$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "$APPS"
+
+  if is_running; then
+    "$DAEMON" --ctl RELOAD >/dev/null 2>&1 || true
+  fi
+}
+
+cmd_start() {
+  ensure_data_dir
+  save_orig_rate
+  if is_running; then
+    echo "Smart Refresh daemon is already running."
+    return 0
+  fi
+  if [ -f "$PID_FILE" ]; then
+    old_pid="$(cat "$PID_FILE" 2>/dev/null)"
+    [ -n "$old_pid" ] && kill "$old_pid" 2>/dev/null || true
+    rm -f "$PID_FILE"
+  fi
+  "$DAEMON" </dev/null >/dev/null 2>&1 &
+  i=0
+  while [ "$i" -lt 20 ]; do
+    if is_running; then
+      echo "Smart Refresh daemon started."
+      return 0
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  echo "ERROR: daemon failed to start (check $LOG_FILE)" >&2
+  return 1
+}
+
+cmd_stop() {
+  if is_running; then
+    "$DAEMON" --ctl STOP >/dev/null 2>&1 || true
+    sleep 0.2
+  fi
+  if [ -f "$PID_FILE" ]; then
+    pid="$(cat "$PID_FILE" 2>/dev/null)"
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+    rm -f "$PID_FILE"
+  fi
+  restore_orig_rate
+  echo "Smart Refresh daemon stopped."
+}
+
+cmd_status() {
+  ensure_data_dir
+  if out="$("$DAEMON" --ctl STATUS 2>/dev/null)"; then
+    echo "running=1"
+    printf '%s\n' "$out"
+  else
+    echo "running=0"
+    cat "$CONFIG"
+  fi
+}
+
+cmd_status_json() {
+  ensure_data_dir
+  if raw="$("$DAEMON" --ctl STATUS 2>/dev/null)" && [ -n "$raw" ]; then
+    running=1
+  else
+    running=0
+    raw="$(cat "$CONFIG" 2>/dev/null)"
+  fi
+
+  cur_bl="$(cat /sys/class/backlight/panel0-backlight/brightness 2>/dev/null || echo 0)"
+  max_bl="$(cat /sys/class/backlight/panel0-backlight/max_brightness 2>/dev/null || echo 4095)"
+
+  awk -v running="$running" -v cur_bl="$cur_bl" -v max_bl="$max_bl" -v apps_file="$APPS" '
+    function esc(s) {
+      gsub(/\\/, "\\\\", s)
+      gsub(/"/, "\\\"", s)
+      gsub(/\r|\n/, "", s)
+      return s
+    }
+    BEGIN {
+      kv["enabled"] = 1
+      kv["universal_mode"] = "auto"
+      kv["idle_timeout_ms"] = 2500
+      kv["screen_on_boost_ms"] = 2000
+      kv["low_brightness_guard"] = 0
+      kv["brightness_threshold"] = 600
+      kv["low_brightness_rate"] = 60
+      kv["low_brightness_override_apps"] = 0
+      kv["reapply_on_policy_drift"] = 1
+      kv["brightness"] = cur_bl
+      kv["max_brightness"] = max_bl
+    }
+    /=/ {
+      idx = index($0, "=")
+      k = substr($0, 1, idx - 1)
+      v = substr($0, idx + 1)
+      gsub(/^[ \t]+|[ \t]+$/, "", k)
+      gsub(/^[ \t]+|[ \t]+$/, "", v)
+      if (k != "") kv[k] = v
+    }
+    END {
+      printf "{"
+      printf "\"running\":%s,", (running == 1 ? "true" : "false")
+      printf "\"config\":{"
+      printf "\"enabled\":%d,", kv["enabled"] + 0
+      printf "\"universal_mode\":\"%s\",", esc(kv["universal_mode"])
+      printf "\"idle_timeout_ms\":%d,", kv["idle_timeout_ms"] + 0
+      printf "\"screen_on_boost_ms\":%d,", kv["screen_on_boost_ms"] + 0
+      printf "\"low_brightness_guard\":%d,", kv["low_brightness_guard"] + 0
+      printf "\"brightness_threshold\":%d,", kv["brightness_threshold"] + 0
+      printf "\"low_brightness_rate\":%d,", kv["low_brightness_rate"] + 0
+      printf "\"low_brightness_override_apps\":%d,", kv["low_brightness_override_apps"] + 0
+      printf "\"reapply_on_policy_drift\":%d", kv["reapply_on_policy_drift"] + 0
+      printf "},"
+      printf "\"runtime\":{"
+      printf "\"pid\":%d,", kv["pid"] + 0
+      printf "\"mode_60_id\":%d,", (("mode_60_id" in kv) ? kv["mode_60_id"] + 0 : -1)
+      printf "\"mode_120_id\":%d,", (("mode_120_id" in kv) ? kv["mode_120_id"] + 0 : -1)
+      printf "\"touch_device\":\"%s\",", esc(kv["touch_device"])
+      printf "\"screen_on\":%s,", (kv["screen_on"] == "1" ? "true" : "false")
+      printf "\"aod_showing\":%s,", (kv["aod_showing"] == "1" ? "true" : "false")
+      printf "\"foreground_pkg\":\"%s\",", esc(kv["foreground_pkg"])
+      printf "\"effective_policy\":\"%s\",", esc(kv["effective_policy"])
+      printf "\"desired_hz\":%d,", (("desired_hz" in kv) ? kv["desired_hz"] + 0 : -1)
+      printf "\"applied_hz\":%d,", (("applied_hz" in kv) ? kv["applied_hz"] + 0 : -1)
+      printf "\"brightness\":%d,", kv["brightness"] + 0
+      printf "\"max_brightness\":%d,", kv["max_brightness"] + 0
+      printf "\"low_brightness_guarded\":%s,", (kv["low_brightness_guarded"] == "1" ? "true" : "false")
+      printf "\"switches_total\":%d", kv["switches_total"] + 0
+      printf "},"
+      printf "\"rules\":{"
+      first = 1
+      while ((getline line < apps_file) > 0) {
+        if (line ~ /^[[:space:]]*#/ || index(line, "=") == 0) continue
+        idx = index(line, "=")
+        p = substr(line, 1, idx - 1)
+        m = substr(line, idx + 1)
+        gsub(/^[ \t]+|[ \t]+$/, "", p)
+        gsub(/^[ \t]+|[ \t]+$/, "", m)
+        if (p != "" && (m == "120" || m == "60" || m == "auto")) {
+          if (!first) printf ","
+          printf "\"%s\":\"%s\"", esc(p), esc(m)
+          first = 0
+        }
+      }
+      close(apps_file)
+      printf "}"
+      printf "}\n"
+    }
+  ' <<EOF
+$raw
+EOF
+}
+
+cmd_list_apps() {
+  ensure_data_dir
+  scope="${1:-launcher}"
+
+  {
+    case "$scope" in
+      third)
+        pm list packages -3 2>/dev/null | sed 's/^package://'
+        ;;
+      all)
+        pm list packages 2>/dev/null | sed 's/^package://'
+        ;;
+      *)
+        cmd package query-activities -a android.intent.action.MAIN -c android.intent.category.LAUNCHER --brief 2>/dev/null \
+          | awk '/\// { sub(/^[ \t]+/, ""); sub(/\/.*/, ""); print }'
+        ;;
+    esac
+    awk -F= '!/^[[:space:]]*#/ && NF>=2 { gsub(/^[ \t]+|[ \t]+$/, "", $1); if ($1 != "") print $1 }' "$APPS" 2>/dev/null
+  } | sort -u | awk -v apps_file="$APPS" '
+    BEGIN {
+      while ((getline line < apps_file) > 0) {
+        if (line ~ /^[[:space:]]*#/ || index(line, "=") == 0) continue
+        idx = index(line, "=")
+        p = substr(line, 1, idx - 1)
+        m = substr(line, idx + 1)
+        gsub(/^[ \t]+|[ \t]+$/, "", p)
+        gsub(/^[ \t]+|[ \t]+$/, "", m)
+        if (p != "") rules[p] = m
+      }
+      close(apps_file)
+      printf "["
+      first = 1
+    }
+    /^[A-Za-z0-9._-]+$/ {
+      r = ($0 in rules) ? rules[$0] : "universal"
+      if (!first) printf ","
+      printf "{\"pkg\":\"%s\",\"rule\":\"%s\"}", $0, r
+      first = 0
+    }
+    END { printf "]\n" }
+  '
+}
+
+cmd_cycle() {
+  ensure_data_dir
+  cur="$(get_cfg_val universal_mode auto)"
+  case "$cur" in
+    auto) next="120" ;;
+    120) next="60" ;;
+    *) next="auto" ;;
+  esac
+  update_config_pairs "enabled=1" "universal_mode=$next"
+  echo "Universal refresh mode switched: $cur -> $next"
+}
+
+case "$1" in
+  start) cmd_start ;;
+  stop) cmd_stop ;;
+  restart) cmd_stop; cmd_start ;;
+  reload) "$DAEMON" --ctl RELOAD ;;
+  sync) "$DAEMON" --ctl SYNC ;;
+  status) cmd_status ;;
+  status-json) cmd_status_json ;;
+  set-config)
+    shift
+    [ $# -lt 2 ] && { echo "Usage: rrctl set-config <key> <value>" >&2; exit 1; }
+    update_config_pairs "$1=$2"
+    ;;
+  set-configs)
+    shift
+    [ $# -lt 1 ] && { echo "Usage: rrctl set-configs key=val ..." >&2; exit 1; }
+    update_config_pairs "$@"
+    ;;
+  set-app)
+    shift
+    [ $# -lt 2 ] && { echo "Usage: rrctl set-app <pkg> <universal|auto|120|60>" >&2; exit 1; }
+    cmd_set_app "$1" "$2"
+    ;;
+  list-apps) cmd_list_apps "$2" ;;
+  cycle) cmd_cycle ;;
+  log) tail -n "${2:-40}" "$LOG_FILE" 2>/dev/null || echo "(no log yet)" ;;
+  *)
+    echo "Usage: rrctl {start|stop|restart|reload|sync|status|status-json|set-config|set-configs|set-app|list-apps|cycle|log}" >&2
+    exit 1
+    ;;
+esac

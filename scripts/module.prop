@@ -1,0 +1,6 @@
+id=smart_refresh_9rt
+name=Smart Refresh 9RT (60/120 Hz)
+version=v1.0.0
+versionCode=100
+author=Custom Module
+description=Dynamic touch-to-120Hz / idle-to-60Hz refresh rate daemon with per-app overrides, low-brightness guard, and WebUI for OnePlus 9RT.

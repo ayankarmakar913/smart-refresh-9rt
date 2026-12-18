@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Smart Refresh 9RT</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div>
+        <h1>Smart Refresh 9RT</h1>
+        <p class="subtitle">Native 60 / 120 Hz Controller</p>
+      </div>
+      <label class="switch" title="Enable daemon">
+        <input type="checkbox" id="toggle-enabled" />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <div id="api-banner" class="banner hidden"></div>
+
+    <section class="card status-card">
+      <div class="status-head">
+        <div class="pill-group">
+          <span id="badge-daemon" class="badge badge-muted">Checking...</span>
+          <span id="badge-hz" class="badge badge-hz">-- Hz</span>
+          <span id="badge-guard" class="badge badge-warn hidden">Brightness Guard</span>
+        </div>
+        <button id="btn-refresh" class="btn-icon" type="button" title="Refresh status">↻</button>
+      </div>
+
+      <div class="telemetry-grid">
+        <div class="stat">
+          <span class="stat-label">Foreground App</span>
+          <span id="stat-fg" class="stat-val mono">-</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Effective Policy</span>
+          <span id="stat-eff" class="stat-val">-</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Panel Brightness</span>
+          <span id="stat-bl" class="stat-val">-</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">HW Modes / Switches</span>
+          <span id="stat-hw" class="stat-val">-</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Universal Mode</h2>
+        <span class="hint">Applies when app has no custom rule</span>
+      </div>
+
+      <div class="segmented" id="seg-universal">
+        <button type="button" data-val="auto">Auto<br><small>60 ↔ 120</small></button>
+        <button type="button" data-val="120">Force 120<br><small>Always 120 Hz</small></button>
+        <button type="button" data-val="60">Force 60<br><small>Always 60 Hz</small></button>
+      </div>
+
+      <div class="control-row">
+        <div class="control-label">
+          <span>Touch Idle Delay</span>
+          <strong id="val-idle">2.50 s</strong>
+        </div>
+        <input type="range" id="range-idle" min="500" max="8000" step="250" value="2500" />
+        <p class="field-help">Keeps 120 Hz after lifting finger so fling scrolling stays smooth.</p>
+      </div>
+
+      <div class="control-row">
+        <div class="control-label">
+          <span>Screen-On Wake Boost</span>
+          <strong id="val-wake">2.00 s</strong>
+        </div>
+        <input type="range" id="range-wake" min="0" max="4000" step="250" value="2000" />
+      </div>
+
+      <label class="toggle-row">
+        <div>
+          <span>Enforce against ROM overrides</span>
+          <small>Re-applies if Oplus display service tries to revert mode</small>
+        </div>
+        <input type="checkbox" id="toggle-drift" />
+      </label>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Low-Brightness Guard</h2>
+        <label class="switch small">
+          <input type="checkbox" id="toggle-bl-guard" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p class="field-help">Optional: locks Auto mode to one rate below a brightness level to prevent E4 AMOLED gamma/tint flicker at night.</p>
+
+      <div id="bl-settings" class="sub-panel">
+        <div class="control-row">
+          <div class="control-label">
+            <span>Threshold (<span id="val-bl-pct">15%</span>)</span>
+            <strong id="val-bl-thresh">600</strong>
+          </div>
+          <input type="range" id="range-bl" min="50" max="2048" step="25" value="600" />
+          <div class="inline-actions">
+            <button type="button" id="btn-use-cur-bl" class="btn-secondary">Use Current Brightness</button>
+          </div>
+        </div>
+
+        <div class="control-row">
+          <span class="control-title">Lock Rate Below Threshold</span>
+          <div class="segmented compact" id="seg-bl-rate">
+            <button type="button" data-val="60">Lock 60 Hz</button>
+            <button type="button" data-val="120">Lock 120 Hz</button>
+          </div>
+        </div>
+
+        <label class="toggle-row">
+          <div>
+            <span>Also override per-app rules</span>
+            <small>Off = games locked to 120 Hz ignore night guard</small>
+          </div>
+          <input type="checkbox" id="toggle-bl-apps" />
+        </label>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Per-App Rules</h2>
+        <span id="rules-count" class="badge badge-muted">0 overrides</span>
+      </div>
+      <p class="field-help">Overridden apps ignore the Universal Mode and always use their own selected mode.</p>
+
+      <div class="search-bar">
+        <input type="search" id="app-search" placeholder="Search app name or package..." autocomplete="off" />
+      </div>
+
+      <div class="filter-pills" id="app-filters">
+        <button type="button" class="active" data-filter="all">All</button>
+        <button type="button" data-filter="overridden">Overridden</button>
+        <button type="button" class="active" data-scope="launcher">Launcher</button>
+        <button type="button" data-scope="third">User Apps</button>
+        <button type="button" data-scope="all">System + All</button>
+      </div>
+
+      <div id="apps-list" class="apps-list">
+        <div class="empty-state">Loading installed apps...</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <details id="log-drawer">
+        <summary>Daemon Log &amp; Diagnostics</summary>
+        <div class="log-actions">
+          <button type="button" id="btn-load-log" class="btn-secondary">Refresh Log</button>
+          <button type="button" id="btn-sync-daemon" class="btn-secondary">Sync State</button>
+        </div>
+        <pre id="daemon-log" class="log-box">Tap "Refresh Log" to view recent events.</pre>
+      </details>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>
