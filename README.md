@@ -1,67 +1,82 @@
 # Smart Refresh 9RT (60 / 120 Hz)
 
-A lightweight, event-driven Magisk / APatch / KernelSU module that adds dynamic **touch-to-120 Hz / idle-to-60 Hz** refresh rate switching, **per-app refresh rate overrides**, an optional **low-brightness E4 AMOLED flicker guard**, and a **WebUI** for the OnePlus 9RT running OxygenOS 16 ported ROMs.
+Native **Auto-select** (`120 Hz` on touch → `60 Hz` on idle) and **universal per-app refresh rate overrides** for the **OnePlus 9RT** running **OxygenOS 16** ported ROMs.
 
-## Why?
-OxygenOS 16 ported ROMs on the OnePlus 9RT (non-LTPO E4 AMOLED with discrete hardware modes **60 Hz** and **120 Hz**) often lack a working Auto refresh rate option—keeping the display locked at 120 Hz continuously. This module provides responsive dynamic switching using strictly native hardware-supported modes (`60 Hz` and `120 Hz`) with near-zero CPU overhead.
+> **Hardware Note:** The OnePlus 9RT's kernel DRM panel driver (`/sys/class/drm/card0-DSI-1/modes`) exposes only two hardware timing modes: **`60 Hz`** (`1080x2400x60x183333cmd`) and **`120 Hz`** (`1080x2400x120x183333cmd`). There is no hardware 90 Hz mode, so this project strictly switches between real hardware `60 Hz` and `120 Hz` modes.
 
-## Features
-* **Touch-to-120 Hz / Idle-to-60 Hz (`auto` mode):** Switches to `120 Hz` on touch and drops back to `60 Hz` after a configurable idle delay (default `2.5s` so inertial fling scrolling stays smooth).
-* **Per-App Overrides (`apps.conf`):** Rules (`120`, `60`, or `auto`) completely ignore the universal mode—ideal for keeping games locked at `120 Hz` or video/reading apps at `60 Hz`.
-* **Direct `SurfaceFlinger` Binder Control:** Uses `libbinder_ndk.so` transaction `1035` directly from C without spawning shell processes or thrashing `settings` SQLite databases.
-* **Event-Driven Architecture (`0%` idle CPU):** Uses Linux `epoll`, `timerfd`, `inotify`, `signalfd`, `/dev/input/event*` touchscreen auto-discovery, and filtered `logcat` events (`wm_set_resumed_activity`, `power_screen_state`, `wm_set_keyguard_shown`, `RefreshRateSelector`).
-* **Screen-Off & AOD Pause:** Automatically pauses switching when the display is off or in Always-On Display.
-* **Optional Low-Brightness Guard:** Locks `auto` mode to `60 Hz` or `120 Hz` below a configured panel backlight threshold to reduce low-brightness gamma/tint flicker on E4 AMOLED panels.
-* **Built-in WebUI + CLI (`rrctl`) + Action Button:** Configure universal mode, sliders, brightness guard, and per-app rules directly inside APatch / KernelSU / MMRL WebUI.
+---
 
-## Project Layout
-```
-├── build.sh                  # Compiles smart_refreshd and builds dist/SmartRefresh9RT-v1.0.0.zip
-├── src/
-│   └── smart_refreshd.c      # Native arm64 C daemon
-├── scripts/
-│   ├── rrctl                 # CLI & WebUI backend helper
-│   ├── service.sh            # Boot daemon launcher
-│   ├── action.sh             # Module Action button (cycles auto -> 120 -> 60)
-│   ├── customize.sh          # Installer (verifies arm64 & native 60/120 Hz hardware modes)
-│   ├── uninstall.sh          # Stops daemon, restores original setting, cleans up data
-│   └── module.prop           # Module metadata
-└── webroot/                  # APatch / KSU / MMRL WebUI
-    ├── index.html
-    ├── style.css
-    └── app.js
-```
+## Option 1: LSPosed Module (Recommended — `v1.6.0`)
 
-## Building from Source (On-Device in Termux)
-Install build dependencies in Termux:
+Integrates directly into OxygenOS **Settings → Display → Screen refresh rate** using **100% native OxygenOS names, layouts, and localized strings**—with **no launcher app**, **no background daemon**, and **no extra permissions**.
+
+### Features
+* **Native `Auto-select` in Display Settings:** Unhides OxygenOS's built-in `refresh_rate_auto` option (`SysFeatureUtils.isScreenRateRefreshAsAuto()`) with its original title, summary, footer, and Settings Search indexing.
+* **Dynamic `60 ↔ 120 Hz` in `system_server`:** Hooks `OplusRefreshRatePolicyImpl` and `DisplayModeDirector` using `WindowManagerService.registerPointerEventListener` and `DisplayContent.setFocusedApp`—switches to `120 Hz` on touch and drops back to `60 Hz` after `2.5 s` idle (with a `2.0 s` wake boost in Auto-select mode only, and low-brightness guard disabled).
+* **True `60 Hz` in Standard Mode:** Overrides `getKeyguardRefreshRateId()` and enforces `60 Hz` when Standard (`60 Hz`) is selected so waking/unlocking (`keyguardShown` / `PRIORITY_FOD_SHOW`) does not spike to `120 Hz`.
+* **Native `App-specific refresh rate` Unlocked in All Modes:** Keeps OxygenOS's built-in full-screen per-app page enabled under **Auto-select**, **Standard (`60 Hz`)**, and **High (`120 Hz`)**.
+* **4 Per-App Options (`[Default, Auto-select, 60 Hz, 120 Hz]`):**
+  * **`Default`** (`rateId=0`) — follows the selected universal mode.
+  * **`Auto-select`** (`rateId=5`, unused on 9RT) — dynamic `120 Hz` on touch → `60 Hz` on idle for that app, even when universal mode is `60 Hz` or `120 Hz`.
+  * **`60 Hz`** (`rateId=2`) — locked at `60 Hz`, ignoring universal mode.
+  * **`120 Hz`** (`rateId=3`) — locked at `120 Hz`, ignoring universal mode (overrides `DisplayModeDirector` even when `peak_refresh_rate=60`).
+* **First-Tap Popup Anchoring Fix:** Restores `PreciseClickHelper` inside `ScreenRefreshAppPreference.onBindViewHolder` so the popup menu opens right where you tap on the very first tap.
+* **Screen-Off & AOD Pause:** Stops touch/idle switching whenever the screen is off or in Always-On Display.
+
+### Installation (LSPosed)
+1. Download `SmartRefresh9RT-LSPosed-v1.6.0.apk` from [Releases](../../releases) and install it.
+2. Open **LSPosed Manager → Modules → Smart Refresh 9RT**, enable it, and make sure both scopes are checked:
+   * **System Framework** (`android`)
+   * **Settings** (`com.android.settings`)
+3. If you previously installed the legacy Magisk/APatch `smart_refresh_9rt` module, **disable or remove it** so its `smart_refreshd` daemon doesn't lock `SurfaceFlinger` via transaction `1035`.
+4. **Reboot**.
+5. Open **Settings → Display → Screen refresh rate** to choose **Auto-select**, **Standard**, **High**, or configure **App-specific refresh rate**.
+
+### Building LSPosed Module from Source (On-Device in Termux)
 ```sh
-pkg install -y clang zip
-```
-Build the flashable module zip:
-```sh
+pkg install -y openjdk-21 aapt2 d8 apksigner zip
+curl -L -o lsposed/android.jar \
+  https://raw.githubusercontent.com/Sable/android-platforms/master/android-35/android.jar
+cd lsposed
 sh build.sh
 ```
-The output zip is generated at `dist/SmartRefresh9RT-v1.0.0.zip`.
+The signed APK is generated at `lsposed/dist/SmartRefresh9RT-LSPosed-v1.6.0.apk` (`~21 KB`).
 
-## Installation & Usage
-> **Note:** While this module is active (`enabled=1`), the OxygenOS system **Settings → Display → Refresh rate** toggle is overridden and effectively ignored. Use the module's **WebUI**, **Action** button, or `rrctl` to change refresh rate modes. Pausing the module in WebUI or uninstalling it restores your original system refresh rate setting.
+---
 
-1. Flash `SmartRefresh9RT-v1.0.0.zip` in **APatch** / **KernelSU** / **Magisk** (or download from [Releases](../../releases)).
-2. **Reboot** to activate the module.
-3. Open the module's **WebUI** in APatch / KSU / MMRL to configure:
-   * Universal mode (`Auto`, `Force 120`, `Force 60`)
-   * Touch idle delay & screen-on wake boost
-   * Low-brightness guard
-   * Per-app refresh rate overrides
-4. Or use the module **Action** button to cycle universal mode (`auto -> 120 -> 60`).
+## Option 2: Legacy Magisk / APatch / KernelSU Module (`v1.0.0`)
 
-### CLI (`rrctl`)
+A standalone native `arm64` C daemon (`src/smart_refreshd.c`) with `rrctl` CLI and WebUI (`webroot/`).
+
+> **Note:** While the Magisk/APatch module is active (`enabled=1`), the OxygenOS system **Settings → Display → Refresh rate** toggle is overridden and effectively ignored (because `smart_refreshd` uses `SurfaceFlinger` transaction `1035`). Use the module's WebUI, Action button, or `rrctl` instead. Do **not** run both modules at the same time—disable/uninstall this module and reboot before using the LSPosed version.
+
+### Building Legacy Module from Source
 ```sh
-su -c '/data/adb/modules/smart_refresh_9rt/bin/rrctl status'
-su -c '/data/adb/modules/smart_refresh_9rt/bin/rrctl set-config universal_mode auto'
-su -c '/data/adb/modules/smart_refresh_9rt/bin/rrctl set-app com.tencent.ig 120'
-su -c '/data/adb/modules/smart_refresh_9rt/bin/rrctl log 40'
+pkg install -y clang zip
+sh build.sh
+```
+The flashable zip is generated at `dist/SmartRefresh9RT-v1.0.0.zip`.
+
+---
+
+## Repository Layout
+```text
+├── lsposed/                  # Recommended LSPosed module (v1.6.0, native OxygenOS UI)
+│   ├── AndroidManifest.xml
+│   ├── build.sh
+│   ├── assets/xposed_init
+│   ├── res/values/
+│   ├── src/com/smartrefresh9rt/lsp/
+│   │   ├── XposedEntry.java
+│   │   ├── SettingsHooks.java
+│   │   ├── SystemServerHooks.java
+│   │   └── RefreshEngine.java
+│   └── stubs/                # Compile-only Xposed API stubs (not bundled in APK)
+├── src/smart_refreshd.c      # Legacy Magisk/APatch native arm64 daemon
+├── scripts/                  # Legacy module scripts (rrctl, service.sh, action.sh, etc.)
+├── webroot/                  # Legacy APatch/KSU/MMRL WebUI
+└── build.sh                  # Legacy Magisk/APatch module builder
 ```
 
 ## Verification
-Enable **Developer Options → Show refresh rate** to verify live `60 ↔ 120` Hz transitions on touch, idle timeout, and per-app overrides.
+Enable **Developer Options → Show refresh rate** to verify live `60 ↔ 120 Hz` transitions across **Auto-select**, **Standard (60 Hz)** wake/unlock, **High (120 Hz)**, and **App-specific refresh rate** overrides.

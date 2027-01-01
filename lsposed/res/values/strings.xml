@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Smart Refresh 9RT</string>
+    <string name="module_desc">Enables Auto-select (60/120 Hz) and universal App-specific refresh rate overrides in OxygenOS Display Settings.</string>
+</resources>

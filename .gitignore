@@ -1,7 +1,12 @@
-# Compiled daemon & build artifacts
+# Compiled daemon, APK & build artifacts
 smart_refreshd
+build/
 dist/
 *.zip
+*.apk
+*.keystore
+.debug.keystore
+android.jar
 *.o
 *.tmp
 test/
